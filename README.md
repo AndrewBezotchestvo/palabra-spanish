@@ -46,3 +46,9 @@ pip install pytest
 python -m pytest -q
 node --check static/app.js
 ```
+
+## Текущее размещение
+
+Работающий адрес: http://212.80.7.202:20159/ (Play2Go).
+
+В панели выбран Python 3.12, App py file = start.py; requirements.txt устанавливается при старте автоматически. start.py запускает Gunicorn на SERVER_PORT (или PORT). Домен c2.play2go.cloud в проверенных браузерах переводится на HTTPS, а порт 20159 обслуживает HTTP, поэтому для текущего размещения используйте IP-адрес. HTTPS требует отдельной настройки домена и TLS/reverse proxy.
