@@ -21,10 +21,84 @@ function stats() {
   $('progress').value = count;
   $('progress-label').textContent = `Твой словарный запас · ${count} / ${words.length}`;
 }
+let account = null, csrfToken = '', progressVersion = 0, syncBlocked = false;
+let syncQueue = Promise.resolve(), pendingSaves = 0;
+window.addEventListener('beforeunload', event => {
+  if (account && pendingSaves) { event.preventDefault(); event.returnValue = ''; }
+});
+const initialControls = document.querySelectorAll('.tabs button, #category, #reveal, #next, #speak, #quiz-speak, #quiz-next, #search, #reset');
+initialControls.forEach(control => control.disabled = true);
+function learningDisabled(disabled) {
+  document.querySelectorAll('#know, #again, #reset, #answers button').forEach(button => button.disabled = disabled);
+}
+function syncFailure(message) {
+  syncBlocked = true;
+  learningDisabled(true);
+  $('sync-status').textContent = message || 'Прогресс не сохранён. Проверьте соединение и обновите страницу.';
+}
+async function api(path, method = 'GET', body) {
+  const response = await fetch(path, {method, headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken}, body: body === undefined ? undefined : JSON.stringify(body)});
+  if (!response.ok) throw Error(response.status === 409 ? 'Прогресс изменён в другой вкладке. Обновите страницу.' : 'Не удалось сохранить прогресс. Проверьте соединение и обновите страницу.');
+  return response.json();
+}
 function save() {
-  try { localStorage.setItem('palabra-v1', JSON.stringify(state)); }
-  catch (_) { $('notice').textContent = 'Браузер запрещает сохранение прогресса.'; }
+  if (account) {
+    if (syncBlocked) return;
+    const snapshot = {known: [...state.known], correct: state.correct, total: state.total};
+    $('sync-status').textContent = 'Сохраняем прогресс…';
+    pendingSaves++;
+    syncQueue = syncQueue.then(async () => {
+      if (syncBlocked) return;
+      const result = await api('/api/progress', 'PUT', {progress: snapshot, version: progressVersion});
+      progressVersion = result.version;
+      $('sync-status').textContent = 'Прогресс сохранён в аккаунте';
+    }).catch(error => syncFailure(error.message)).finally(() => { pendingSaves--; });
+  } else {
+    try { localStorage.setItem('palabra-v1', JSON.stringify(state)); }
+    catch (_) { $('notice').textContent = 'Браузер запрещает сохранение прогресса.'; }
+  }
   stats();
+}
+async function loadAccount() {
+  const response = await fetch('/api/account');
+  // Public HTTP remains a guest-only vocabulary; passwords are never requested.
+  if (response.status === 503) return;
+  if (!response.ok) throw Error('Не удалось проверить аккаунт. Обновите страницу.');
+  const identity = await response.json();
+  if (!identity.user) {
+    if (document.getElementById('account-name')) throw Error('Сессия истекла. Войдите снова.');
+    return;
+  }
+  account = identity.user;
+  csrfToken = identity.csrf;
+  const legacy = {known: state.known.filter(id => words.some(word => word.id === id)), correct: Math.max(0, Math.floor(state.correct)), total: Math.max(0, Math.floor(state.total))};
+  legacy.correct = Math.min(legacy.correct, legacy.total);
+  const saved = await api('/api/progress');
+  state = saved.progress;
+  progressVersion = saved.version;
+  if (saved.version === 0 && (legacy.known.length || legacy.total)) {
+    $('account-tools').hidden = false;
+    syncBlocked = true;
+    learningDisabled(true);
+    async function initialize(value) {
+      try {
+        $('import-progress').disabled = $('skip-import').disabled = true;
+        await api('/api/progress/import', 'POST', value);
+        const result = await api('/api/progress');
+        state = result.progress;
+        progressVersion = result.version;
+        syncBlocked = false;
+        $('account-tools').hidden = true;
+        learningDisabled(false);
+        stats();
+        if (mode === 'dictionary') dictionary();
+        $('sync-status').textContent = 'Прогресс сохранён в аккаунте';
+      } catch (error) { syncFailure(error.message); }
+    }
+    $('import-progress').onclick = () => initialize(legacy);
+    $('skip-import').onclick = () => initialize({known: [], correct: 0, total: 0});
+  }
+  $('sync-status').textContent = `Аккаунт ${account.username} · прогресс синхронизирован`;
 }
 function speak(text) {
   if (!window.speechSynthesis) { $('notice').textContent = 'Озвучка недоступна в этом браузере.'; return; }
@@ -78,6 +152,7 @@ function quiz() {
   for (const word of shuffle([question, ...distinct.values()])) {
     const button = document.createElement('button');
     button.textContent = word.russian;
+    button.disabled = syncBlocked;
     button.onclick = () => {
       if (answered) return;
       answered = true;
@@ -177,7 +252,7 @@ $('reset').onclick = () => {
 fetch('/api/words').then(response => {
   if (!response.ok) throw Error();
   return response.json();
-}).then(data => {
+}).then(async data => {
   words = data;
   const counts = new Map();
   for (const word of words) counts.set(word.category, (counts.get(word.category) || 0) + 1);
@@ -187,8 +262,12 @@ fetch('/api/words').then(response => {
     option.textContent = `${category} · ${count}`;
     $('category').append(option);
   }
+  learningDisabled(true);
+  await loadAccount();
+  initialControls.forEach(control => control.disabled = false);
   filter();
   stats();
+  learningDisabled(syncBlocked);
 }).catch(() => {
   $('notice').textContent = 'Не удалось загрузить словарь. Обнови страницу.';
   document.querySelectorAll('button,select,input').forEach(button => button.disabled = true);
