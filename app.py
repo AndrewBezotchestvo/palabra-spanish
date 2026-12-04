@@ -7,10 +7,15 @@ from words import WORDS
 def create_app():
     app = Flask(__name__)
     app.config['MAX_CONTENT_LENGTH'] = 16384
+    app.json.ensure_ascii = False
 
     @app.get('/')
     def index():
-        return render_template('index.html')
+        return render_template('index.html', word_count=len(WORDS), topic_count=len({w['category'] for w in WORDS}))
+
+    @app.get('/sources')
+    def sources():
+        return render_template('sources.html', word_count=len(WORDS), topic_count=len({w['category'] for w in WORDS}))
 
     @app.get('/api/words')
     def words():

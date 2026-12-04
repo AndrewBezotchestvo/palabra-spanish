@@ -1,14 +1,195 @@
 'use strict';
-const $=id=>document.getElementById(id);let words=[],pool=[],index=0,mode='cards',question,answered=false;let state={known:[],correct:0,total:0};try{const s=JSON.parse(localStorage.getItem('palabra-v1'));if(s&&Array.isArray(s.known))state={known:s.known,correct:Number(s.correct)||0,total:Number(s.total)||0}}catch(e){}
-function stats(){let n=words.filter(w=>state.known.includes(w.id)).length;$('learned').textContent=n;$('remaining').textContent=words.length-n;$('accuracy').textContent=state.total?Math.round(state.correct/state.total*100)+'%':'—';$('progress').max=words.length;$('progress').value=n;$('progress-label').textContent=`Твой словарный запас · ${n} / ${words.length}`}
-function save(){try{localStorage.setItem('palabra-v1',JSON.stringify(state))}catch(e){$('notice').textContent='Браузер запрещает сохранение прогресса.'}stats()}
-function speak(text){if(!window.speechSynthesis){$('notice').textContent='Озвучка недоступна в этом браузере.';return}const voices=speechSynthesis.getVoices();const v=voices.find(v=>v.lang.toLowerCase()==='es-es')||voices.find(v=>v.lang.toLowerCase().startsWith('es'));if(!v){$('notice').textContent='Установи испанский голос в настройках устройства и перезагрузи страницу.';return}speechSynthesis.cancel();let u=new SpeechSynthesisUtterance(text);u.lang=v.lang;u.voice=v;u.rate=.85;u.onerror=()=>{$('notice').textContent='Не удалось воспроизвести звук. Проверь настройки устройства.'};speechSynthesis.speak(u)}
-function card(){const w=pool[index];$('spanish').textContent=w.spanish;$('russian').textContent=w.russian;$('example').textContent=w.example;$('word-category').textContent=w.category;$('card-number').textContent=`${index+1} / ${pool.length}`;$('translation').hidden=true;$('rating').hidden=true;$('reveal').hidden=false}
-function next(){index=(index+1)%pool.length;card()}
-function shuffle(a){a=[...a];for(let i=a.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
-function quiz(){question=pool[Math.floor(Math.random()*pool.length)];answered=false;$('quiz-word').textContent=question.spanish;$('feedback').textContent='';$('quiz-next').hidden=true;$('answers').replaceChildren();for(const w of shuffle([question,...shuffle(words.filter(w=>w.russian!==question.russian)).slice(0,3)])){const b=document.createElement('button');b.textContent=w.russian;b.onclick=()=>{if(answered)return;answered=true;state.total++;const ok=w.id===question.id;if(ok)state.correct++;else{b.classList.add('wrong');state.known=state.known.filter(id=>id!==question.id)}for(const x of $('answers').children){x.disabled=true;if(x.textContent===question.russian)x.classList.add('correct')}$('feedback').textContent=ok?'¡Muy bien! Правильно.':`Правильный ответ: ${question.russian}`;$('quiz-next').hidden=false;save()};$('answers').append(b)}}
-function dictionary(){const q=$('search').value.toLowerCase().trim();$('word-list').replaceChildren();for(const w of pool.filter(w=>(w.spanish+' '+w.russian).toLowerCase().includes(q))){const row=document.createElement('div');row.className='word-row';const a=document.createElement('strong');a.lang='es';a.textContent=w.spanish;const b=document.createElement('span');b.textContent=w.russian;const c=document.createElement('small');c.textContent=state.known.includes(w.id)?'Выучено':'';const d=document.createElement('button');d.className='audio';d.textContent='◖))';d.setAttribute('aria-label',`Произношение: ${w.spanish}`);d.onclick=()=>speak(w.spanish);row.append(a,b,c,d);$('word-list').append(row)}if(!$('word-list').children.length)$('word-list').textContent='Ничего не найдено.'}
-function filter(){pool=words.filter(w=>!$('category').value||w.category===$('category').value);index=0;card();if(mode==='quiz')quiz();dictionary()}
-function setMode(m){mode=m;for(const x of ['cards','quiz','dictionary'])$(x).hidden=x!==m;document.querySelectorAll('[data-mode]').forEach(b=>{b.classList.toggle('active',b.dataset.mode===m);b.setAttribute('aria-pressed',String(b.dataset.mode===m))});$('mode-title').textContent={cards:'Знакомься со словами',quiz:'Проверь, что запомнилось',dictionary:'Твой маленький словарь'}[m];$('mode-description').textContent={cards:'Открой перевод, затем оцени, насколько хорошо помнишь слово.',quiz:'Выбери русский перевод. Ошибки помогают понять, что повторить.',dictionary:'Полезные слова с примерами и испанским произношением.'}[m];if(m==='quiz')quiz();if(m==='dictionary')dictionary()}
-$('reveal').onclick=()=>{$('translation').hidden=false;$('rating').hidden=false;$('reveal').hidden=true};$('know').onclick=()=>{state.known=[...new Set([...state.known,pool[index].id])];save();next()};$('again').onclick=()=>{state.known=state.known.filter(id=>id!==pool[index].id);save();next()};$('next').onclick=next;$('speak').onclick=()=>speak(pool[index].spanish);$('quiz-speak').onclick=()=>speak(question.spanish);$('quiz-next').onclick=quiz;$('category').onchange=filter;$('search').oninput=dictionary;document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>setMode(b.dataset.mode));$('reset').onclick=()=>{if(confirm('Сбросить весь прогресс в этом браузере?')){state={known:[],correct:0,total:0};save();filter()}};
-fetch('/api/words').then(r=>{if(!r.ok)throw Error();return r.json()}).then(data=>{words=data;for(const c of new Set(words.map(w=>w.category))){let o=document.createElement('option');o.value=o.textContent=c;$('category').append(o)}filter();stats()}).catch(()=>{$('notice').textContent='Не удалось загрузить словарь. Обнови страницу.';document.querySelectorAll('button,select,input').forEach(b=>b.disabled=true)});
+const $ = id => document.getElementById(id);
+const PAGE_SIZE = 50;
+let words = [], pool = [], index = 0, mode = 'cards', question, answered = false, page = 0;
+let state = {known: [], correct: 0, total: 0};
+try {
+  const saved = JSON.parse(localStorage.getItem('palabra-v1'));
+  if (saved && Array.isArray(saved.known)) {
+    state = {known: saved.known.filter(id => typeof id === 'string'), correct: Number(saved.correct) || 0, total: Number(saved.total) || 0};
+  }
+} catch (_) {}
+const normalize = text => text.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+function stats() {
+  const known = new Set(state.known);
+  const count = words.filter(word => known.has(word.id)).length;
+  $('learned').textContent = count;
+  $('remaining').textContent = words.length - count;
+  $('accuracy').textContent = state.total ? Math.round(state.correct / state.total * 100) + '%' : '—';
+  $('progress').max = words.length;
+  $('progress').value = count;
+  $('progress-label').textContent = `Твой словарный запас · ${count} / ${words.length}`;
+}
+function save() {
+  try { localStorage.setItem('palabra-v1', JSON.stringify(state)); }
+  catch (_) { $('notice').textContent = 'Браузер запрещает сохранение прогресса.'; }
+  stats();
+}
+function speak(text) {
+  if (!window.speechSynthesis) { $('notice').textContent = 'Озвучка недоступна в этом браузере.'; return; }
+  const voices = speechSynthesis.getVoices();
+  const voice = voices.find(v => v.lang.toLowerCase() === 'es-es') || voices.find(v => v.lang.toLowerCase().startsWith('es'));
+  if (!voice) { $('notice').textContent = 'Установи испанский голос в настройках устройства и перезагрузи страницу.'; return; }
+  speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.lang = voice.lang;
+  utterance.voice = voice;
+  utterance.rate = .85;
+  utterance.onerror = () => { $('notice').textContent = 'Не удалось воспроизвести звук. Проверь настройки устройства.'; };
+  speechSynthesis.speak(utterance);
+}
+function card() {
+  const word = pool[index];
+  $('spanish').textContent = word.spanish;
+  $('russian').textContent = word.russian;
+  $('example').textContent = word.example || '';
+  $('example').hidden = !word.example;
+  $('word-meta').textContent = word.part_of_speech || '';
+  $('word-category').textContent = word.category;
+  $('card-number').textContent = `${index + 1} / ${pool.length}`;
+  $('word-source').hidden = !word.source;
+  if (word.source) $('word-source').href = word.source;
+  $('translation').hidden = true;
+  $('rating').hidden = true;
+  $('reveal').hidden = false;
+}
+function next() { index = (index + 1) % pool.length; card(); }
+function shuffle(items) {
+  const result = [...items];
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
+function quiz() {
+  question = pool[Math.floor(Math.random() * pool.length)];
+  answered = false;
+  $('quiz-word').textContent = question.spanish;
+  $('feedback').textContent = '';
+  $('quiz-next').hidden = true;
+  $('answers').replaceChildren();
+  const distinct = new Map();
+  for (const word of shuffle(pool).concat(shuffle(words))) {
+    if (word.russian !== question.russian && !distinct.has(word.russian)) distinct.set(word.russian, word);
+    if (distinct.size === 3) break;
+  }
+  for (const word of shuffle([question, ...distinct.values()])) {
+    const button = document.createElement('button');
+    button.textContent = word.russian;
+    button.onclick = () => {
+      if (answered) return;
+      answered = true;
+      state.total++;
+      const correct = word.id === question.id;
+      if (correct) state.correct++;
+      else {
+        button.classList.add('wrong');
+        state.known = state.known.filter(id => id !== question.id);
+      }
+      for (const answer of $('answers').children) {
+        answer.disabled = true;
+        if (answer.textContent === question.russian) answer.classList.add('correct');
+      }
+      $('feedback').textContent = correct ? '¡Muy bien! Правильно.' : `Правильный ответ: ${question.russian}`;
+      $('quiz-next').hidden = false;
+      save();
+    };
+    $('answers').append(button);
+  }
+}
+function dictionary() {
+  const query = normalize($('search').value.trim());
+  const results = pool.filter(word => normalize(word.spanish + ' ' + word.russian).includes(query));
+  const pages = Math.ceil(results.length / PAGE_SIZE);
+  page = Math.max(0, Math.min(page, pages - 1));
+  const start = page * PAGE_SIZE;
+  const known = new Set(state.known);
+  $('word-list').replaceChildren();
+  for (const word of results.slice(start, start + PAGE_SIZE)) {
+    const row = document.createElement('div');
+    row.className = 'word-row';
+    const spanish = document.createElement('strong');
+    spanish.lang = 'es';
+    spanish.textContent = word.spanish;
+    const detail = document.createElement('div');
+    detail.className = 'word-detail';
+    const russian = document.createElement('span');
+    russian.textContent = word.russian;
+    const meta = document.createElement('small');
+    meta.textContent = [word.category, word.part_of_speech].filter(Boolean).join(' · ');
+    detail.append(russian, meta);
+    const status = document.createElement('small');
+    status.textContent = known.has(word.id) ? 'Выучено' : '';
+    const audio = document.createElement('button');
+    audio.className = 'audio';
+    audio.textContent = '◖))';
+    audio.setAttribute('aria-label', `Произношение: ${word.spanish}`);
+    audio.onclick = () => speak(word.spanish);
+    row.append(spanish, detail, status, audio);
+    $('word-list').append(row);
+  }
+  $('list-summary').textContent = results.length ? `Показаны ${start + 1}–${Math.min(start + PAGE_SIZE, results.length)} из ${results.length}` : 'Ничего не найдено.';
+  $('pagination').hidden = pages <= 1;
+  $('page-info').textContent = `Страница ${page + 1} из ${pages || 1}`;
+  $('page-prev').disabled = page === 0;
+  $('page-next').disabled = page + 1 >= pages;
+}
+function filter() {
+  pool = words.filter(word => !$('category').value || word.category === $('category').value);
+  index = page = 0;
+  card();
+  if (mode === 'quiz') quiz();
+  if (mode === 'dictionary') dictionary();
+}
+function setMode(value) {
+  mode = value;
+  for (const item of ['cards', 'quiz', 'dictionary']) $(item).hidden = item !== mode;
+  document.querySelectorAll('[data-mode]').forEach(button => {
+    button.classList.toggle('active', button.dataset.mode === mode);
+    button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+  });
+  $('mode-title').textContent = {cards: 'Знакомься со словами', quiz: 'Проверь, что запомнилось', dictionary: 'Твой большой словарь'}[mode];
+  $('mode-description').textContent = {
+    cards: 'Выбери тему, открой перевод и оцени, насколько хорошо помнишь слово.',
+    quiz: 'Выбери русский перевод. Ошибки помогают понять, что повторить.',
+    dictionary: `${words.length} слов и выражений. Выбери тему или найди слово по-испански и по-русски.`
+  }[mode];
+  if (mode === 'quiz') quiz();
+  if (mode === 'dictionary') dictionary();
+}
+$('reveal').onclick = () => { $('translation').hidden = false; $('rating').hidden = false; $('reveal').hidden = true; };
+$('know').onclick = () => { state.known = [...new Set([...state.known, pool[index].id])]; save(); next(); };
+$('again').onclick = () => { state.known = state.known.filter(id => id !== pool[index].id); save(); next(); };
+$('next').onclick = next;
+$('speak').onclick = () => speak(pool[index].spanish);
+$('quiz-speak').onclick = () => speak(question.spanish);
+$('quiz-next').onclick = quiz;
+$('category').onchange = filter;
+$('search').oninput = () => { page = 0; dictionary(); };
+$('page-prev').onclick = () => { page--; dictionary(); };
+$('page-next').onclick = () => { page++; dictionary(); };
+document.querySelectorAll('[data-mode]').forEach(button => button.onclick = () => setMode(button.dataset.mode));
+$('reset').onclick = () => {
+  if (confirm('Сбросить весь прогресс в этом браузере?')) { state = {known: [], correct: 0, total: 0}; save(); filter(); }
+};
+fetch('/api/words').then(response => {
+  if (!response.ok) throw Error();
+  return response.json();
+}).then(data => {
+  words = data;
+  const counts = new Map();
+  for (const word of words) counts.set(word.category, (counts.get(word.category) || 0) + 1);
+  for (const [category, count] of [...counts].sort((a, b) => a[0].localeCompare(b[0], 'ru'))) {
+    const option = document.createElement('option');
+    option.value = category;
+    option.textContent = `${category} · ${count}`;
+    $('category').append(option);
+  }
+  filter();
+  stats();
+}).catch(() => {
+  $('notice').textContent = 'Не удалось загрузить словарь. Обнови страницу.';
+  document.querySelectorAll('button,select,input').forEach(button => button.disabled = true);
+});
