@@ -91,7 +91,7 @@ def launch(directory, port):
         python = Path(sys.executable)  # Initial uploaded application.
     env = os.environ.copy()
     env['PALABRA_RELEASE'] = directory.name if re.fullmatch(r'[0-9a-f]{40}', directory.name) else 'uploaded'
-    return subprocess.Popen([str(python), '-m', 'gunicorn', '--chdir', str(directory), '--bind', f'0.0.0.0:{port}', '--workers', '2', '--access-logfile', '-', '--error-logfile', '-', 'app:app'], start_new_session=True, env=env)
+    return subprocess.Popen([str(python), '-m', 'gunicorn', '--chdir', str(directory), '--bind', f'0.0.0.0:{port}', '--workers', '2', '--no-control-socket', '--access-logfile', '-', '--error-logfile', '-', 'app:app'], start_new_session=True, env=env)
 
 
 def stop(process):
