@@ -1,4 +1,5 @@
 """Palabra: небольшой Flask-сервер. Прогресс хранится в браузере пользователя."""
+import os
 from flask import Flask, render_template, jsonify
 from words import WORDS
 
@@ -17,7 +18,10 @@ def create_app():
 
     @app.get('/health')
     def health():
-        return {'status': 'ok'}
+        result = {'status': 'ok'}
+        if os.environ.get('PALABRA_RELEASE'):
+            result['release'] = os.environ['PALABRA_RELEASE']
+        return result
 
     @app.after_request
     def headers(response):
