@@ -4,6 +4,7 @@ def test_routes():
     c=create_app().test_client()
     assert c.get('/').status_code==200
     assert c.get('/health').json=={'status':'ok'}
+    assert c.get('/health').headers['Cache-Control']=='no-store'
     for p in ['/static/app.js','/static/style.css']:
         assert c.get(p).status_code==200
     assert "frame-ancestors 'none'" in c.get('/').headers['Content-Security-Policy']
