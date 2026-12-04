@@ -1,7 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const PAGE_SIZE = 50;
-let words = [], pool = [], index = 0, mode = 'cards', question, answered = false, page = 0;
+let words = [], pool = [], studyPool = [], index = 0, mode = 'cards', question, answered = false, page = 0;
 let state = {known: [], correct: 0, total: 0};
 try {
   const saved = JSON.parse(localStorage.getItem('palabra-v1'));
@@ -91,7 +91,7 @@ async function loadAccount() {
         $('account-tools').hidden = true;
         learningDisabled(false);
         stats();
-        if (mode === 'dictionary') dictionary();
+        filter();
         $('sync-status').textContent = 'Прогресс сохранён в аккаунте';
       } catch (error) { syncFailure(error.message); }
     }
@@ -113,22 +113,63 @@ function speak(text) {
   utterance.onerror = () => { $('notice').textContent = 'Не удалось воспроизвести звук. Проверь настройки устройства.'; };
   speechSynthesis.speak(utterance);
 }
+function rebuildStudy(preferredId) {
+  const known = new Set(state.known);
+  studyPool = pool.filter(word => mode === 'review' ? known.has(word.id) : !known.has(word.id));
+  if (mode === 'review') studyPool = shuffle(studyPool);
+  index = Math.max(0, studyPool.findIndex(word => word.id === preferredId));
+  card();
+}
 function card() {
-  const word = pool[index];
+  const word = studyPool[index];
+  $('study-empty').hidden = Boolean(word);
+  $('flashcard').hidden = !word;
+  $('next').hidden = !word;
+  $('rating').hidden = true;
+  if (!word) {
+    const topic = $('category').value;
+    $('study-empty-title').textContent = mode === 'review' ? 'Пока нечего повторять' : 'Все слова изучены!';
+    $('study-empty-text').textContent = mode === 'review'
+      ? (topic ? 'В этой теме ещё нет изученных слов. Отметь знакомые слова в карточках или выбери другую тему.' : 'Отметь слова кнопкой «Знаю это слово» в карточках — они появятся здесь.')
+      : (topic ? 'В этой теме не осталось неизученных слов. Можно закрепить их в повторении или выбрать другую тему.' : 'Неизученных слов больше нет. Закрепи результат в повторении.');
+    $('study-empty-action').textContent = mode === 'review' ? 'Открыть карточки' : 'Перейти к повторению';
+    return;
+  }
   $('spanish').textContent = word.spanish;
   $('russian').textContent = word.russian;
   $('example').textContent = word.example || '';
   $('example').hidden = !word.example;
   $('word-meta').textContent = word.part_of_speech || '';
   $('word-category').textContent = word.category;
-  $('card-number').textContent = `${index + 1} / ${pool.length}`;
+  $('card-number').textContent = `${index + 1} / ${studyPool.length}`;
   $('word-source').hidden = !word.source;
   if (word.source) $('word-source').href = word.source;
   $('translation').hidden = true;
   $('rating').hidden = true;
   $('reveal').hidden = false;
 }
-function next() { index = (index + 1) % pool.length; card(); }
+function next() {
+  if (!studyPool.length) return;
+  const previous = studyPool[index].id;
+  index++;
+  if (index >= studyPool.length) {
+    index = 0;
+    if (mode === 'review' && studyPool.length > 1) {
+      studyPool = shuffle(studyPool);
+      if (studyPool[0].id === previous) [studyPool[0], studyPool[1]] = [studyPool[1], studyPool[0]];
+    }
+  }
+  card();
+}
+function rateWord(known) {
+  if (syncBlocked || !studyPool.length) return;
+  const word = studyPool[index];
+  const nextId = studyPool[(index + 1) % studyPool.length].id;
+  state.known = known ? [...new Set([...state.known, word.id])] : state.known.filter(id => id !== word.id);
+  save();
+  if (mode === 'review' && known) next();
+  else rebuildStudy(nextId);
+}
 function shuffle(items) {
   const result = [...items];
   for (let i = result.length - 1; i > 0; i--) {
@@ -214,31 +255,34 @@ function dictionary() {
 function filter() {
   pool = words.filter(word => !$('category').value || word.category === $('category').value);
   index = page = 0;
-  card();
+  if (mode === 'cards' || mode === 'review') rebuildStudy();
   if (mode === 'quiz') quiz();
   if (mode === 'dictionary') dictionary();
 }
 function setMode(value) {
   mode = value;
-  for (const item of ['cards', 'quiz', 'dictionary']) $(item).hidden = item !== mode;
+  for (const item of ['cards', 'quiz', 'dictionary']) $(item).hidden = item === 'cards' ? !['cards', 'review'].includes(mode) : item !== mode;
   document.querySelectorAll('[data-mode]').forEach(button => {
     button.classList.toggle('active', button.dataset.mode === mode);
     button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
   });
-  $('mode-title').textContent = {cards: 'Знакомься со словами', quiz: 'Проверь, что запомнилось', dictionary: 'Твой большой словарь'}[mode];
+  $('mode-title').textContent = {cards: 'Изучай новые слова', review: 'Повторяй изученные слова', quiz: 'Проверь, что запомнилось', dictionary: 'Твой большой словарь'}[mode];
   $('mode-description').textContent = {
-    cards: 'Выбери тему, открой перевод и оцени, насколько хорошо помнишь слово.',
+    cards: 'Здесь только неизученные слова. Знакомые перейдут в повторение.',
+    review: 'Изученные слова в случайном порядке. Если забыл слово, нажми «Ещё повторить» — оно вернётся в карточки.',
     quiz: 'Выбери русский перевод. Ошибки помогают понять, что повторить.',
     dictionary: `${words.length} слов и выражений. Выбери тему или найди слово по-испански и по-русски.`
   }[mode];
+  if (mode === 'cards' || mode === 'review') rebuildStudy();
   if (mode === 'quiz') quiz();
   if (mode === 'dictionary') dictionary();
 }
 $('reveal').onclick = () => { $('translation').hidden = false; $('rating').hidden = false; $('reveal').hidden = true; };
-$('know').onclick = () => { state.known = [...new Set([...state.known, pool[index].id])]; save(); next(); };
-$('again').onclick = () => { state.known = state.known.filter(id => id !== pool[index].id); save(); next(); };
+$('know').onclick = () => rateWord(true);
+$('again').onclick = () => rateWord(false);
+$('study-empty-action').onclick = () => setMode(mode === 'review' ? 'cards' : 'review');
 $('next').onclick = next;
-$('speak').onclick = () => speak(pool[index].spanish);
+$('speak').onclick = () => speak(studyPool[index].spanish);
 $('quiz-speak').onclick = () => speak(question.spanish);
 $('quiz-next').onclick = quiz;
 $('category').onchange = filter;
